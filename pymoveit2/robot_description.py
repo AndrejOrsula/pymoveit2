@@ -120,38 +120,37 @@ class RobotDescription:
         callback_group: Optional[CallbackGroup] = None,
         urdf_parameter: str = DEFAULT_URDF_PARAMETER,
         srdf_parameter: str = DEFAULT_SRDF_PARAMETER,
+        *,
+        urdf_node_name: Optional[str] = None,
+        srdf_node_name: Optional[str] = None,
     ) -> "RobotDescription":
         """
-        Fetch the URDF and SRDF from the parameters of `remote_node_name` (relative to the namespace of `node` unless it is absolute)
-        , or from the latched topics of the same names in its namespace if it does not have them.
+        Fetch both descriptions from `remote_node_name` by default. Override
+        `urdf_node_name` or `srdf_node_name` to read them from separate nodes.
+        Relative node names use the namespace of `node`. If a node lacks the
+        requested parameters, try the matching latched topics in its namespace.
+        All requests share the same timeout.
         """
 
         deadline = _Deadline(timeout_sec)
-        service_name = f"{remote_node_name.rstrip('/')}/get_parameters"
-        response = _fetch_parameter_response(
-            node,
-            service_name,
-            urdf_parameter,
-            srdf_parameter,
-            callback_group,
-            deadline,
-        )
+        urdf_node = (urdf_node_name or remote_node_name).rstrip("/")
+        srdf_node = (srdf_node_name or remote_node_name).rstrip("/")
 
-        try:
-            descriptions = _parameter_descriptions(
-                response, service_name, remote_node_name, urdf_parameter, srdf_parameter
+        def fetch(source: str, *parameters: str) -> List[str]:
+            service_name = f"{source}/get_parameters"
+            response = _fetch_parameter_response(
+                node, service_name, parameters, callback_group, deadline
             )
-        except RuntimeError as error:
-            # Some configurations (e.g. `ur_moveit_config`) publish them only on topics
-            descriptions = _topic_descriptions(
-                node,
-                _sibling_name(remote_node_name, urdf_parameter),
-                _sibling_name(remote_node_name, srdf_parameter),
-                callback_group,
-                deadline,
-                error,
-            )
-        return cls(*descriptions)
+            try:
+                return _parameter_descriptions(response, service_name, source, parameters)
+            except RuntimeError as error:
+                # Some configurations (e.g. `ur_moveit_config`) publish only on topics.
+                topics = [_sibling_name(source, name) for name in parameters]
+                return _topic_descriptions(node, topics, callback_group, deadline, error)
+
+        if urdf_node == srdf_node:
+            return cls(*fetch(urdf_node, urdf_parameter, srdf_parameter))
+        return cls(fetch(urdf_node, urdf_parameter)[0], fetch(srdf_node, srdf_parameter)[0])
 
     @property
     def name(self) -> str:
@@ -955,17 +954,16 @@ def _parameter_descriptions(
     response: object,
     service_name: str,
     remote_node_name: str,
-    urdf_parameter: str,
-    srdf_parameter: str,
+    parameters: Sequence[str],
 ) -> List[str]:
     try:
         values = response.values
-        if response is None or len(values) != 2:
+        if response is None or len(values) != len(parameters):
             raise ValueError
     except (AttributeError, TypeError, ValueError) as ex:
         raise RuntimeError(f"Invalid response from '{service_name}'.") from ex
     descriptions = []
-    for parameter, value in zip((urdf_parameter, srdf_parameter), values, strict=False):
+    for parameter, value in zip(parameters, values, strict=False):
         try:
             valid = value.type == ParameterType.PARAMETER_STRING and bool(
                 value.string_value
@@ -982,8 +980,7 @@ def _parameter_descriptions(
 
 def _topic_descriptions(
     node: Node,
-    urdf_topic: str,
-    srdf_topic: str,
+    topics: Sequence[str],
     callback_group: Optional[CallbackGroup],
     deadline: "_Deadline",
     parameter_error: RuntimeError,
@@ -995,7 +992,7 @@ def _topic_descriptions(
         def callback(msg: String) -> None:
             if msg.data:
                 received[topic] = msg.data
-                if len(received) == 2:
+                if len(received) == len(topics):
                     done.set()
 
         return callback
@@ -1003,7 +1000,7 @@ def _topic_descriptions(
     qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
     subscriptions = []
     try:
-        for topic in (urdf_topic, srdf_topic):
+        for topic in topics:
             subscriptions.append(
                 node.create_subscription(
                     String, topic, receive(topic), qos, callback_group=callback_group
@@ -1016,13 +1013,11 @@ def _topic_descriptions(
             else min(remaining, DESCRIPTION_TOPIC_TIMEOUT_SEC)
         )
         if not done.wait(timeout=timeout):
-            missing = [
-                topic for topic in (urdf_topic, srdf_topic) if topic not in received
-            ]
+            missing = [topic for topic in topics if topic not in received]
             raise RuntimeError(
                 f"{parameter_error} Nothing was received on topics {missing} either."
             ) from parameter_error
-        return [received[urdf_topic], received[srdf_topic]]
+        return [received[topic] for topic in topics]
     finally:
         for subscription in subscriptions:
             try:
@@ -1040,8 +1035,7 @@ def _sibling_name(node_name: str, name: str) -> str:
 def _fetch_parameter_response(
     node: Node,
     service_name: str,
-    urdf_parameter: str,
-    srdf_parameter: str,
+    parameters: Sequence[str],
     callback_group: Optional[CallbackGroup],
     deadline: "_Deadline",
 ) -> object:
@@ -1056,9 +1050,7 @@ def _fetch_parameter_response(
         if deadline.expired() and deadline.has_positive_budget:
             raise TimeoutError(f"Timed out while discovering '{service_name}'.")
         try:
-            future = client.call_async(
-                GetParameters.Request(names=[urdf_parameter, srdf_parameter])
-            )
+            future = client.call_async(GetParameters.Request(names=list(parameters)))
         except (RuntimeError, AttributeError, TypeError) as ex:
             raise RuntimeError(
                 f"Unable to call '{service_name}': {type(ex).__name__}: {ex}"
