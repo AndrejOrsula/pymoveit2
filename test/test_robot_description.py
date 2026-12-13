@@ -578,7 +578,9 @@ def test_from_node_reads_each_description_from_its_own_node():
         }
     )
 
-    description = RobotDescription.from_node(node, urdf_node_name="robot_state_publisher")
+    description = RobotDescription.from_node(
+        node, urdf_node_name="robot_state_publisher"
+    )
 
     assert description.arm_group_name == "panda_arm"
     assert [request.names for request in urdf.requests] == [["robot_description"]]
@@ -598,7 +600,10 @@ def test_from_node_batches_parameters_on_the_same_node():
 
     assert node.service_name == "/robot/move_group/get_parameters"
     assert len(client.requests) == 1
-    assert client.requests[0].names == ["robot_description", "robot_description_semantic"]
+    assert client.requests[0].names == [
+        "robot_description",
+        "robot_description_semantic",
+    ]
 
 
 @pytest.mark.parametrize("missing", ["urdf", "srdf"])
@@ -612,7 +617,11 @@ def test_split_nodes_fall_back_only_for_the_missing_description(missing):
                 [ParameterValue()] if missing == "srdf" else [_string_value(SRDF)]
             ),
         },
-        topics={"/model/physical": URDF} if missing == "urdf" else {"/planning/semantic": SRDF},
+        topics=(
+            {"/model/physical": URDF}
+            if missing == "urdf"
+            else {"/planning/semantic": SRDF}
+        ),
     )
 
     description = RobotDescription.from_node(

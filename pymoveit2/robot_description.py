@@ -142,15 +142,21 @@ class RobotDescription:
                 node, service_name, parameters, callback_group, deadline
             )
             try:
-                return _parameter_descriptions(response, service_name, source, parameters)
+                return _parameter_descriptions(
+                    response, service_name, source, parameters
+                )
             except RuntimeError as error:
                 # Some configurations (e.g. `ur_moveit_config`) publish only on topics.
                 topics = [_sibling_name(source, name) for name in parameters]
-                return _topic_descriptions(node, topics, callback_group, deadline, error)
+                return _topic_descriptions(
+                    node, topics, callback_group, deadline, error
+                )
 
         if urdf_node == srdf_node:
             return cls(*fetch(urdf_node, urdf_parameter, srdf_parameter))
-        return cls(fetch(urdf_node, urdf_parameter)[0], fetch(srdf_node, srdf_parameter)[0])
+        return cls(
+            fetch(urdf_node, urdf_parameter)[0], fetch(srdf_node, srdf_parameter)[0]
+        )
 
     @property
     def name(self) -> str:
