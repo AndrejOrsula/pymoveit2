@@ -555,6 +555,88 @@ def test_from_node_reads_the_parameters_of_move_group():
     assert node.destroyed
 
 
+class _SplitNode(_FakeNode):
+    def __init__(self, clients, topics=None):
+        super().__init__(None, topics)
+        self.clients = clients
+        self.destroyed_clients = []
+
+    def create_client(self, srv_type, srv_name, callback_group=None):
+        return self.clients[srv_name]
+
+    def destroy_client(self, client):
+        self.destroyed_clients.append(client)
+
+
+def test_from_node_reads_each_description_from_its_own_node():
+    urdf = _FakeParameterClient([_string_value(URDF)])
+    srdf = _FakeParameterClient([_string_value(SRDF)])
+    node = _SplitNode(
+        {
+            "robot_state_publisher/get_parameters": urdf,
+            "move_group/get_parameters": srdf,
+        }
+    )
+
+    description = RobotDescription.from_node(
+        node, urdf_node_name="robot_state_publisher"
+    )
+
+    assert description.arm_group_name == "panda_arm"
+    assert [request.names for request in urdf.requests] == [["robot_description"]]
+    assert [request.names for request in srdf.requests] == [
+        ["robot_description_semantic"]
+    ]
+    assert node.destroyed_clients == [urdf, srdf]
+
+
+def test_from_node_batches_parameters_on_the_same_node():
+    client = _FakeParameterClient([_string_value(URDF), _string_value(SRDF)])
+    node = _FakeNode(client)
+
+    RobotDescription.from_node(
+        node, remote_node_name="/robot/move_group", srdf_node_name="/robot/move_group/"
+    )
+
+    assert node.service_name == "/robot/move_group/get_parameters"
+    assert len(client.requests) == 1
+    assert client.requests[0].names == [
+        "robot_description",
+        "robot_description_semantic",
+    ]
+
+
+@pytest.mark.parametrize("missing", ["urdf", "srdf"])
+def test_split_nodes_fall_back_only_for_the_missing_description(missing):
+    node = _SplitNode(
+        {
+            "/model/rsp/get_parameters": _FakeParameterClient(
+                [] if missing == "urdf" else [_string_value(URDF)]
+            ),
+            "/planning/move_group/get_parameters": _FakeParameterClient(
+                [ParameterValue()] if missing == "srdf" else [_string_value(SRDF)]
+            ),
+        },
+        topics=(
+            {"/model/physical": URDF}
+            if missing == "urdf"
+            else {"/planning/semantic": SRDF}
+        ),
+    )
+
+    description = RobotDescription.from_node(
+        node,
+        urdf_node_name="/model/rsp",
+        srdf_node_name="/planning/move_group",
+        urdf_parameter="physical",
+        srdf_parameter="semantic",
+        timeout_sec=0.0,
+    )
+
+    assert description.arm_group_name == "panda_arm"
+    assert node.subscriptions == []
+
+
 def test_from_node_accepts_unbounded_none_timeout():
     client = _FakeParameterClient([_string_value(URDF), _string_value(SRDF)])
     node = _FakeNode(client)
@@ -757,6 +839,27 @@ def test_from_node_does_not_send_after_positive_budget_expires(monkeypatch):
 
     assert client.requests == []
     assert node.destroyed
+
+
+def test_split_nodes_share_one_timeout(monkeypatch):
+    clock = _LogicalClock()
+
+    class _FirstClient(_FakeParameterClient):
+        def wait_for_service(self, timeout_sec=None):
+            clock.value += 0.08
+            return True
+
+    urdf = _FirstClient([_string_value(URDF)])
+    srdf = _PendingParameterClient(clock, discovery_delay=0.03)
+    node = _SplitNode({"rsp/get_parameters": urdf, "move_group/get_parameters": srdf})
+    monkeypatch.setattr(robot_description_module.time, "monotonic", clock.monotonic)
+
+    with pytest.raises(TimeoutError, match="discovering 'move_group/get_parameters'"):
+        RobotDescription.from_node(node, urdf_node_name="rsp", timeout_sec=0.1)
+
+    assert srdf.wait_timeouts == [pytest.approx(0.02)]
+    assert srdf.requests == []
+    assert node.destroyed_clients == [urdf, srdf]
 
 
 @pytest.mark.parametrize("stage", ["discovery", "call", "future"])

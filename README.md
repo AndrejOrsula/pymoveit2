@@ -179,3 +179,18 @@ moveit2 = MoveIt2(node=node, **description.moveit2_kwargs())
 gripper = GripperInterface(node=node, **description.moveit2_gripper_kwargs()) if description.gripper_group_name else None
 servo = MoveIt2Servo(node=node, frame_id=str(description.moveit2_kwargs()["base_link_name"]))
 ```
+
+`RobotDescription.from_node` reads both descriptions from `move_group` by default.
+If `robot_state_publisher` provides the URDF and `move_group` provides the SRDF,
+select the two sources independently.
+
+```python
+description = RobotDescription.from_node(
+    node,
+    urdf_node_name="robot_state_publisher",
+    srdf_node_name="move_group",
+)
+```
+
+Each omitted node name defaults to `remote_node_name`. If a parameter is missing,
+the fallback topic uses the namespace of the node queried for that parameter.
